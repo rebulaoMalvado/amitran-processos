@@ -91,7 +91,7 @@ export function ProgramacaoPorMudanca({
         <div className="rounded-xl border border-dashed border-border-2 p-8 text-center text-[13px] text-muted-2">
           {aba === 'andamento'
             ? 'Nenhuma mudança em andamento. Use "Programar mudança" para lançar uma.'
-            : 'Nenhuma mudança concluída na janela carregada (últimos 60 dias).'}
+            : 'Nenhuma mudança concluída no último ano.'}
         </div>
       ) : (
         <div className="flex flex-col gap-3">

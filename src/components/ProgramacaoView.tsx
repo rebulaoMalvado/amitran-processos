@@ -3,22 +3,22 @@ import { useAuth } from '../auth/AuthProvider'
 import { nomeCaminhao, nomePessoa, useProgramacao, type UseProgramacao } from '../hooks/useProgramacao'
 import { fmtDay } from '../lib/format'
 import { addDays, toYMD } from '../lib/prazos'
+import { grupoPessoa, matchFiltro, norm, TIPOS } from '../lib/programacao'
 import type { DealProg, Programacao } from '../lib/types'
 import { Icon } from './Icon'
+import { ProgramacaoDia } from './ProgramacaoDia'
 import { ProgramacaoDrawer } from './ProgramacaoDrawer'
-import { ProgramacaoGrid, type LinhaGrade } from './ProgramacaoGrid'
+import { ProgramacaoMes } from './ProgramacaoMes'
 import { ProgramacaoPorMudanca } from './ProgramacaoPorMudanca'
 import { RoteiroDrawer } from './RoteiroDrawer'
-import { grupoPessoa, GRUPO_LABEL, norm, TIPOS } from '../lib/programacao'
 import { useToast } from './Toast'
 
-type Aba = 'caminhoes' | 'equipe' | 'mudancas'
+type Aba = 'calendario' | 'caminhoes' | 'equipe' | 'mudancas'
 
-// Segunda-feira da semana de uma data.
-function segunda(ymd: string): string {
-  const dow = new Date(ymd + 'T00:00:00').getDay()
-  return addDays(ymd, dow === 0 ? -6 : 1 - dow)
-}
+const MESES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+]
 
 interface TelaProps {
   dealParaProgramar?: string | null // vindo do botão "Programar" do Processos
@@ -33,6 +33,14 @@ export function ProgramacaoView(props: TelaProps) {
   return <ProgramacaoTela prog={prog} toast={toast} {...props} />
 }
 
+interface Opcao {
+  v: string // valor do filtro
+  label: string
+  n: number // atividades no mês
+  grupo: string
+  dica?: string
+}
+
 export function ProgramacaoTela({
   prog,
   toast,
@@ -41,9 +49,13 @@ export function ProgramacaoTela({
 }: TelaProps & { prog: UseProgramacao; toast: (m: string) => void }) {
   const { eventos, caminhoes, pessoas, deals, aProgramar, conflitos, labelCaminhao, labelPessoa } = prog
 
-  const [aba, setAba] = useState<Aba>('caminhoes')
-  const [dias, setDias] = useState<7 | 14>(7)
-  const [inicio, setInicio] = useState(() => segunda(toYMD(new Date())))
+  const [aba, setAba] = useState<Aba>('calendario')
+  // Mês exibido (dia 1) e dia aberto no detalhe.
+  const [mes, setMes] = useState(() => toYMD(new Date()).slice(0, 8) + '01')
+  const [diaSel, setDiaSel] = useState<string | null>(null)
+  // Cada aba de calendário lembra a sua escolha (caminhão / pessoa).
+  const [filtroCam, setFiltroCam] = useState('todos')
+  const [filtroEq, setFiltroEq] = useState('todos')
   const [drawer, setDrawer] = useState<
     { evento: Programacao | null; inicial?: Partial<Programacao> } | null
   >(null)
@@ -69,7 +81,7 @@ export function ProgramacaoTela({
   }, [dealParaProgramar, prog.loading])
 
   const hoje = toYMD(new Date())
-  const fim = addDays(inicio, dias - 1)
+  const mesFim = toYMD(new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)), 0))
 
   // Faixa "sem programação": só o que ainda vai acontecer (previsão de hoje em diante
   // ou sem data). O que já passou não entra — não há o que programar.
@@ -78,75 +90,67 @@ export function ProgramacaoTela({
     [aProgramar, hoje],
   )
 
-  // ---- linhas da grade ----
-  const linhasCaminhao = useMemo<LinhaGrade[]>(() => {
-    const ativos = new Set(caminhoes.map((c) => c.id))
-    const l: LinhaGrade[] = caminhoes.map((c) => ({
-      key: c.id,
-      titulo: nomeCaminhao(c),
-      sub: c.apelido?.trim() ? `${c.placa}${c.modelo ? ' · ' + c.modelo : ''}` : (c.modelo ?? undefined),
-      match: (e) => e.caminhao_id === c.id,
-    }))
-    l.push({ key: '__terceiro', titulo: 'Terceiros', sub: 'parceiros', match: (e) => e.terceiro })
-    l.push({
-      key: '__sem',
-      titulo: 'Sem caminhão',
-      sub: 'embalagem, equipe',
-      match: (e) => !e.caminhao_id && !e.terceiro,
-    })
-    // Eventos que apontam para caminhão inativo/removido não podem sumir da tela.
-    if (eventos.some((e) => e.caminhao_id && !ativos.has(e.caminhao_id)))
-      l.push({
-        key: '__inativo',
-        titulo: 'Caminhão inativo',
-        sub: 'fora da frota ativa',
-        match: (e) => !!e.caminhao_id && !ativos.has(e.caminhao_id),
-      })
-    return l
-  }, [caminhoes, eventos])
+  // ---- escolha de caminhão / pessoa (barra acima do calendário) ----
+  const noMes = useMemo(
+    () => eventos.filter((e) => e.data >= mes && e.data <= mesFim && e.status !== 'cancelado'),
+    [eventos, mes, mesFim],
+  )
+  const contar = (f: string) => noMes.filter((e) => matchFiltro(e, f)).length
 
-  // Equipe: motoristas, ajudantes e, por último, um chapa por linha (só os que
-  // aparecem na janela exibida) — mais "Sem equipe definida".
-  const linhasEquipe = useMemo<LinhaGrade[]>(() => {
-    const l: LinhaGrade[] = pessoas.map((p) => ({
-      key: p.id,
-      titulo: nomePessoa(p),
-      sub: GRUPO_LABEL[grupoPessoa(p.funcao)].replace(/s$/, ''),
-      match: (e) => e.equipe.includes(p.id),
-    }))
-    const chapas = new Map<string, string>()
-    for (const e of eventos) {
-      if (e.data < inicio || e.data > fim) continue
-      for (const n of e.freelancers) if (!chapas.has(norm(n))) chapas.set(norm(n), n)
-    }
-    for (const [k, nome] of [...chapas].sort((a, b) => a[1].localeCompare(b[1]))) {
-      l.push({
-        key: 'f:' + k,
-        titulo: nome,
-        sub: 'chapa freelancer',
-        freela: nome,
-        match: (e) => e.freelancers.some((n) => norm(n) === k),
-      })
-    }
-    l.push({
-      key: '__sem_equipe',
-      titulo: 'Sem equipe definida',
-      sub: 'definir quem vai',
-      match: (e) => e.equipe.length === 0 && e.freelancers.length === 0,
-    })
-    return l
-  }, [pessoas, eventos, inicio, fim])
+  // Chapas freelancer que aparecem no mês exibido (chave normalizada -> nome digitado).
+  const chapasMes = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const e of noMes) for (const n of e.freelancers) if (!m.has(norm(n))) m.set(norm(n), n)
+    return [...m].sort((a, b) => a[1].localeCompare(b[1]))
+  }, [noMes])
 
-  // ---- resumo da janela ----
+  const opcoesCaminhao: Opcao[] = [
+    { v: 'todos', label: 'Todos', n: noMes.length, grupo: 'a' },
+    ...caminhoes.map((c) => ({
+      v: 'c:' + c.id,
+      label: nomeCaminhao(c),
+      n: contar('c:' + c.id),
+      grupo: 'b',
+      dica: [c.apelido, c.modelo].filter(Boolean).join(' · ') || undefined,
+    })),
+    { v: 'terc', label: 'Terceiros', n: contar('terc'), grupo: 'c' },
+    ...(contar('sem') > 0 ? [{ v: 'sem', label: 'Sem caminhão', n: contar('sem'), grupo: 'c' }] : []),
+  ]
+  const opcoesEquipe: Opcao[] = [
+    { v: 'todos', label: 'Todos', n: noMes.length, grupo: 'a' },
+    ...pessoas.map((p) => ({
+      v: 'p:' + p.id,
+      label: nomePessoa(p),
+      n: contar('p:' + p.id),
+      grupo: grupoPessoa(p.funcao),
+      dica: p.funcao ?? undefined,
+    })),
+    ...chapasMes.map(([k, nome]) => ({
+      v: 'f:' + k,
+      label: nome,
+      n: contar('f:' + k),
+      grupo: 'chapa',
+      dica: 'chapa freelancer',
+    })),
+    ...(contar('semeq') > 0 ? [{ v: 'semeq', label: 'Sem equipe', n: contar('semeq'), grupo: 'z' }] : []),
+  ]
+
+  // Se o chapa escolhido não existe no mês que se abriu, volta para "Todos".
+  useEffect(() => {
+    if (filtroEq.startsWith('f:') && !chapasMes.some(([k]) => 'f:' + k === filtroEq)) setFiltroEq('todos')
+  }, [chapasMes, filtroEq])
+
+  const filtro = aba === 'caminhoes' ? filtroCam : aba === 'equipe' ? filtroEq : 'todos'
+  const eventosFiltrados = useMemo(() => eventos.filter((e) => matchFiltro(e, filtro)), [eventos, filtro])
+
+  // ---- resumo do mês ----
   const naJanela = useMemo(
-    () => eventos.filter((e) => e.data >= inicio && e.data <= fim && e.status !== 'cancelado'),
-    [eventos, inicio, fim],
+    () =>
+      eventosFiltrados.filter((e) => e.data >= mes && e.data <= mesFim && e.status !== 'cancelado'),
+    [eventosFiltrados, mes, mesFim],
   )
   const conflitosJanela = useMemo(
-    () =>
-      naJanela
-        .filter((e) => conflitos.has(e.id))
-        .sort((a, b) => a.data.localeCompare(b.data)),
+    () => naJanela.filter((e) => conflitos.has(e.id)).sort((a, b) => a.data.localeCompare(b.data)),
     [naJanela, conflitos],
   )
   const emUsoHoje = useMemo(() => {
@@ -157,15 +161,20 @@ export function ProgramacaoTela({
   }, [eventos, hoje])
 
   // ---- ações ----
-  function novo(data: string, linha: LinhaGrade) {
+  function mudarMes(delta: number) {
+    const d = new Date(Number(mes.slice(0, 4)), Number(mes.slice(5, 7)) - 1 + delta, 1)
+    setMes(toYMD(d))
+  }
+
+  // Nova atividade num dia, já com a escolha ativa aplicada (caminhão / pessoa / chapa).
+  function novoNoDia(data: string) {
     const inicial: Partial<Programacao> = { data }
-    if (aba === 'caminhoes') {
-      if (linha.key === '__terceiro') inicial.terceiro = true
-      else if (!linha.key.startsWith('__')) inicial.caminhao_id = linha.key
-    } else if (linha.freela) {
-      inicial.freelancers = [linha.freela]
-    } else if (!linha.key.startsWith('__')) {
-      inicial.equipe = [linha.key]
+    if (filtro === 'terc') inicial.terceiro = true
+    else if (filtro.startsWith('c:')) inicial.caminhao_id = filtro.slice(2)
+    else if (filtro.startsWith('p:')) inicial.equipe = [filtro.slice(2)]
+    else if (filtro.startsWith('f:')) {
+      const nome = chapasMes.find(([k]) => 'f:' + k === filtro)?.[1]
+      if (nome) inicial.freelancers = [nome]
     }
     setDrawer({ evento: null, inicial })
   }
@@ -189,7 +198,8 @@ export function ProgramacaoTela({
   const tabBtn = (on: boolean) =>
     'px-3 py-2 text-[12.5px] font-medium ' + (on ? 'bg-primary text-white' : 'bg-card text-muted')
 
-  const mostraGrade = aba !== 'mudancas'
+  const emCalendario = aba !== 'mudancas'
+  const opcoes = aba === 'caminhoes' ? opcoesCaminhao : aba === 'equipe' ? opcoesEquipe : null
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
@@ -202,7 +212,10 @@ export function ProgramacaoTela({
         </div>
         <div className="flex-1" />
         <div className="flex overflow-hidden rounded-[9px] border border-border-2">
-          <button onClick={() => setAba('caminhoes')} className={tabBtn(aba === 'caminhoes')}>
+          <button onClick={() => setAba('calendario')} className={tabBtn(aba === 'calendario')}>
+            Calendário
+          </button>
+          <button onClick={() => setAba('caminhoes')} className={tabBtn(aba === 'caminhoes') + ' border-l border-border-2'}>
             Caminhões
           </button>
           <button onClick={() => setAba('equipe')} className={tabBtn(aba === 'equipe') + ' border-l border-border-2'}>
@@ -230,7 +243,7 @@ export function ProgramacaoTela({
 
       <div
         className={
-          'flex min-h-0 flex-1 flex-col px-6 pb-4 pt-4 ' + (mostraGrade ? 'overflow-hidden' : 'overflow-y-auto')
+          'flex min-h-0 flex-1 flex-col px-6 pb-4 pt-4 ' + (emCalendario ? 'overflow-hidden' : 'overflow-y-auto')
         }
       >
         {prog.error ? (
@@ -292,35 +305,35 @@ export function ProgramacaoTela({
               </section>
             )}
 
-            {mostraGrade && (
+            {emCalendario && (
               <>
                 <div className="mb-2.5 flex flex-none flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => setInicio(addDays(inicio, -dias))}
+                      onClick={() => mudarMes(-1)}
                       className="grid h-8 w-8 place-items-center rounded-lg border border-border-2 bg-card text-muted hover:bg-[#F3F5F8]"
                     >
                       <Icon name="arrow" className="h-4 w-4 rotate-180" />
                     </button>
                     <button
-                      onClick={() => setInicio(addDays(inicio, dias))}
+                      onClick={() => mudarMes(1)}
                       className="grid h-8 w-8 place-items-center rounded-lg border border-border-2 bg-card text-muted hover:bg-[#F3F5F8]"
                     >
                       <Icon name="arrow" className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => setInicio(segunda(hoje))}
+                      onClick={() => setMes(hoje.slice(0, 8) + '01')}
                       className="rounded-lg border border-border-2 bg-card px-2.5 py-1.5 text-[12px] font-medium text-muted hover:bg-[#F3F5F8]"
                     >
                       Hoje
                     </button>
                   </div>
-                  <div className="text-[14px] font-bold tracking-tight">
-                    {fmtDay(inicio)} → {fmtDay(fim)}
+                  <div className="min-w-[150px] text-[16px] font-bold tracking-tight">
+                    {MESES[Number(mes.slice(5, 7)) - 1]} de {mes.slice(0, 4)}
                   </div>
                   <div className="ml-1 flex flex-wrap items-center gap-1.5 text-[11.5px] font-medium">
                     <span className="rounded-full border border-border bg-card px-2.5 py-1 text-muted">
-                      {naJanela.length} atividades
+                      {naJanela.length} atividades no mês
                     </span>
                     <span className="rounded-full border border-border bg-card px-2.5 py-1 text-muted">
                       {emUsoHoje}/{caminhoes.length} caminhões na rua hoje
@@ -336,15 +349,44 @@ export function ProgramacaoTela({
                       </button>
                     )}
                   </div>
-                  <div className="ml-auto flex overflow-hidden rounded-[9px] border border-border-2">
-                    <button onClick={() => setDias(7)} className={tabBtn(dias === 7)}>
-                      Semana
-                    </button>
-                    <button onClick={() => setDias(14)} className={tabBtn(dias === 14) + ' border-l border-border-2'}>
-                      2 semanas
-                    </button>
-                  </div>
                 </div>
+
+                {opcoes && (
+                  <div className="mb-2.5 flex flex-none flex-wrap items-center gap-1.5">
+                    {opcoes.map((o, i) => {
+                      const on = o.v === filtro
+                      return (
+                        <span key={o.v} className="flex items-center gap-1.5">
+                          {i > 0 && o.grupo !== opcoes[i - 1].grupo && (
+                            <span className="mx-1 h-5 w-px bg-border-2" />
+                          )}
+                          <button
+                            onClick={() => (aba === 'caminhoes' ? setFiltroCam(o.v) : setFiltroEq(o.v))}
+                            title={o.dica}
+                            className={
+                              'flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-medium ' +
+                              (on
+                                ? 'border-primary bg-primary text-white'
+                                : o.grupo === 'chapa'
+                                  ? 'border-dashed border-[#F6E0A6] bg-[#FEF6E3] text-[#92610a] hover:brightness-95'
+                                  : 'border-border-2 bg-card text-muted hover:bg-[#F3F5F8]')
+                            }
+                          >
+                            {o.label}
+                            <span
+                              className={
+                                'rounded-full px-1.5 text-[10.5px] font-semibold ' +
+                                (on ? 'bg-white/25 text-white' : 'bg-[#F1F3F6] text-muted-2')
+                              }
+                            >
+                              {o.n}
+                            </span>
+                          </button>
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
 
                 {conflitosJanela.length > 0 && verConflitos && (
                   <div className="mb-2.5 max-h-[96px] flex-none overflow-y-auto rounded-lg border border-[#F6D3D0] bg-[#FCEBEA] px-3 py-2 text-[12px] text-[#b91c1c]">
@@ -361,16 +403,14 @@ export function ProgramacaoTela({
                   </div>
                 )}
 
-                <ProgramacaoGrid
-                  eventos={eventos}
-                  linhas={aba === 'caminhoes' ? linhasCaminhao : linhasEquipe}
-                  inicio={inicio}
-                  dias={dias}
+                <ProgramacaoMes
+                  mes={mes}
+                  eventos={eventosFiltrados}
                   conflitos={conflitos}
-                  meta={aba === 'caminhoes' ? 'equipe' : 'caminhao'}
+                  selecionado={diaSel}
+                  ocultarVeiculo={filtro.startsWith('c:') || filtro === 'terc'}
                   labelCaminhao={labelCaminhao}
-                  labelPessoa={labelPessoa}
-                  onNovo={novo}
+                  onDia={setDiaSel}
                   onAbrir={(e) => setDrawer({ evento: e })}
                 />
                 <Legenda />
@@ -390,6 +430,21 @@ export function ProgramacaoTela({
           </>
         )}
       </div>
+
+      {diaSel && (
+        <ProgramacaoDia
+          data={diaSel}
+          eventos={eventos}
+          caminhoes={caminhoes}
+          pessoas={pessoas}
+          conflitos={conflitos}
+          labelCaminhao={labelCaminhao}
+          labelPessoa={labelPessoa}
+          onClose={() => setDiaSel(null)}
+          onAbrir={(e) => setDrawer({ evento: e })}
+          onNovo={() => novoNoDia(diaSel)}
+        />
+      )}
 
       {drawer && (
         <ProgramacaoDrawer
@@ -439,9 +494,9 @@ export function ProgramacaoTela({
             if (ok) {
               toast(`${rows.length} ${rows.length === 1 ? 'dia programado' : 'dias programados'}.`)
               setRoteiro(false)
-              // Leva a janela para o 1º dia da mudança recém-criada.
+              // Leva o calendário para o mês do 1º dia da mudança recém-criada.
               const primeiro = rows.map((r) => r.data).sort()[0]
-              if (primeiro) setInicio(segunda(primeiro))
+              if (primeiro) setMes(primeiro.slice(0, 8) + '01')
             }
           }}
         />

@@ -130,6 +130,22 @@ export function nomesEquipe(
   return [...e.equipe.map(labelPessoa), ...e.freelancers.map((n) => `${n} (chapa)`)]
 }
 
+// Filtro do calendário mensal: 'todos' | 'c:<caminhaoId>' | 'terc' | 'sem' (sem caminhão)
+// | 'p:<colaboradorId>' | 'f:<chapa normalizado>' | 'semeq' (sem equipe definida).
+export function matchFiltro(
+  e: Pick<Programacao, 'caminhao_id' | 'terceiro' | 'equipe' | 'freelancers'>,
+  filtro: string,
+): boolean {
+  if (filtro === 'todos') return true
+  if (filtro === 'terc') return e.terceiro
+  if (filtro === 'sem') return !e.caminhao_id && !e.terceiro
+  if (filtro === 'semeq') return e.equipe.length === 0 && e.freelancers.length === 0
+  if (filtro.startsWith('c:')) return e.caminhao_id === filtro.slice(2)
+  if (filtro.startsWith('p:')) return e.equipe.includes(filtro.slice(2))
+  if (filtro.startsWith('f:')) return e.freelancers.some((n) => norm(n) === filtro.slice(2))
+  return true
+}
+
 // Chave de um cliente do CRM (mesma regra das etapas já programadas).
 export function chaveCliente(nome: string): string {
   return 'c:' + norm(nome)
@@ -211,9 +227,9 @@ export function detectarConflitos(
 // ---------------------------------------------------------------------------
 // Acesso ao banco
 // ---------------------------------------------------------------------------
-// Janela carregada: 60 dias atrás → futuro (histórico antigo não pesa na tela).
+// Janela carregada: 1 ano atrás → futuro (dá para navegar o calendário para trás).
 export async function fetchProgramacao(): Promise<Programacao[]> {
-  const desde = addDays(new Date().toISOString().slice(0, 10), -60)
+  const desde = addDays(new Date().toISOString().slice(0, 10), -366)
   const { data, error } = await supabase
     .from('programacao')
     .select(COLS)
