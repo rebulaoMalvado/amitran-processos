@@ -2,11 +2,11 @@ import { useState } from 'react'
 import { ABAS, COL_ORDER, FIELDS, NEXT, REQUIRED, type FieldDef } from '../lib/board'
 import { boolOn, fieldValue, missingRequired } from '../lib/fields'
 import { avatarColor, brl, fmtDay, fmtStamp, initial } from '../lib/format'
-import type { BoardItem, FieldEntry, Installment, Profile, ProcessoStatus } from '../lib/types'
+import type { BoardItem, FieldEntry, Profile, ProcessoStatus } from '../lib/types'
 import { VENC_THREAD_KEY, type useBoard } from '../hooks/useBoard'
 import { Icon } from './Icon'
+import { RecebimentoCard } from './RecebimentoCard'
 import { Thread } from './Thread'
-import { isLate } from './Stats'
 
 type BoardApi = ReturnType<typeof useBoard>
 
@@ -38,46 +38,8 @@ function ReqBadge({ show }: { show: boolean }) {
   )
 }
 
-function InstallmentsList({ installments }: { installments: Installment[] }) {
-  if (!installments.length) return null
-  const total = installments.length
-  return (
-    <div className="mt-2 rounded-[10px] border border-border bg-[#F7F8FA] p-3">
-      <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted-2">
-        Parcelas (deal_installments)
-      </div>
-      <div className="flex flex-col gap-1.5">
-        {installments.map((i) => {
-          const late = isLate(i)
-          return (
-            <div key={i.id} className="flex items-center gap-2 text-[12px]">
-              <span className="font-medium text-text">
-                {i.installment_number}/{total}
-              </span>
-              <span className="text-muted">{brl(Number(i.amount))}</span>
-              <span className="text-muted-2">vence {fmtDay(i.due_date)}</span>
-              <span
-                className={
-                  'ml-auto rounded-md px-1.5 py-0.5 text-[10px] font-semibold ' +
-                  (i.is_received
-                    ? 'bg-[#EAF6EC] text-[#15803d]'
-                    : late
-                      ? 'bg-[#FCEBEA] text-[#b91c1c]'
-                      : 'bg-[#F1F3F6] text-muted')
-                }
-              >
-                {i.is_received ? 'recebida' : late ? 'em atraso' : 'em aberto'}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
 export function ProcessDrawer({ item, profiles, board, onClose, onProgramar }: Props) {
-  const { deal, processo, installments } = item
+  const { deal, processo } = item
   const id = processo.id
   const campos = processo.campos
   const st = ABAS[processo.status]
@@ -174,7 +136,6 @@ export function ProcessDrawer({ item, profiles, board, onClose, onProgramar }: P
             className="w-full rounded-[9px] border border-border-2 bg-card px-2.5 py-2 text-[13px] outline-none focus:border-primary focus:ring-2 focus:ring-primary-weak"
           />
           <Signature entry={entry} profiles={profiles} />
-          <InstallmentsList installments={installments} />
           <Thread
             title="Atualizações"
             icon="clock"
@@ -388,6 +349,9 @@ export function ProcessDrawer({ item, profiles, board, onClose, onProgramar }: P
 
           {/* Etapa atual */}
           <div className="mb-5">{renderStage(processo.status, true)}</div>
+
+          {/* Recebimento: baixa por parcela e conclusão */}
+          <RecebimentoCard item={item} board={board} />
 
           {/* Avançar */}
           <div className="mt-1 rounded-xl border border-border bg-[#F7F8FA] p-3.5">

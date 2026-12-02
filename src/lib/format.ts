@@ -1,7 +1,17 @@
 // Helpers de formatação.
 
 export function brl(n: number | null | undefined): string {
-  return 'R$ ' + (n ?? 0).toLocaleString('pt-BR')
+  const v = n ?? 0
+  // Inteiro sem casas; com centavos, sempre 2 casas (R$ 2.950,50 e não R$ 2.950,5).
+  return 'R$ ' + v.toLocaleString('pt-BR', Number.isInteger(v) ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+// "8.000,50" | "8000,5" | "8000.50" | "R$ 8.000" -> número (NaN se inválido).
+export function parseBRL(s: string): number {
+  let t = s.replace(/[^\d.,-]/g, '')
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.') // vírgula = decimal; pontos = milhar
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '') // "8.000" = oito mil
+  return t === '' ? NaN : Number(t)
 }
 
 // Data ISO/date do banco -> "dd/mm".

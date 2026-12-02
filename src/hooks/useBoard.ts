@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ABAS, ALL_FIELDS, COL_ORDER, NEXT } from '../lib/board'
-import { loadBoard, saveProcesso } from '../lib/api'
+import { loadBoard, saveInstallment, saveProcesso } from '../lib/api'
 import { missingRequired } from '../lib/fields'
-import { nowISO } from '../lib/format'
+import { brl, fmtDay, nowISO } from '../lib/format'
 import type {
   BoardItem,
   FieldEntry,
+  Installment,
   LogEntry,
   ObsNote,
   Processo,
@@ -28,6 +29,10 @@ interface UseBoard {
   advance: (id: string) => void
   regress: (id: string) => void
   moveStatus: (id: string, to: ProcessoStatus) => void
+  // Baixa de recebimento (parcelas do CRM + etapa do processo).
+  darBaixa: (id: string, instId: string, data: string, valor: number) => void
+  desfazerBaixa: (id: string, instId: string) => void
+  marcarRecebido: (id: string, data: string, baixarParcelas: boolean) => void
 }
 
 export function useBoard(
@@ -223,12 +228,104 @@ export function useBoard(
     [apply],
   )
 
+  // Atualiza a parcela na tela e no banco (tabela do CRM). Se falhar, recarrega.
+  const gravarParcela = useCallback(
+    (
+      id: string,
+      instId: string,
+      patch: Pick<Installment, 'is_received' | 'received_date' | 'received_amount'>,
+    ) => {
+      setItems((prev) =>
+        prev.map((x) =>
+          x.processo.id === id
+            ? { ...x, installments: x.installments.map((i) => (i.id === instId ? { ...i, ...patch } : i)) }
+            : x,
+        ),
+      )
+      saveInstallment(instId, patch).catch((e) => {
+        onToast('Erro ao salvar a baixa — recarregando.')
+        console.error(e)
+        reload()
+      })
+    },
+    [onToast, reload],
+  )
+
+  const darBaixa = useCallback(
+    (id: string, instId: string, data: string, valor: number) => {
+      if (!currentUserId) return
+      const item = itemsRef.current.find((x) => x.processo.id === id)
+      const inst = item?.installments.find((i) => i.id === instId)
+      if (!item || !inst) return
+      gravarParcela(id, instId, { is_received: true, received_date: data, received_amount: valor })
+      apply(id, (p) => ({
+        log: log(
+          p,
+          `deu baixa na parcela ${inst.installment_number}/${item.installments.length}: ${brl(valor)} recebidos em ${fmtDay(data)}`,
+        ),
+      }))
+      onToast('Baixa registrada')
+    },
+    [apply, currentUserId, gravarParcela, onToast],
+  )
+
+  const desfazerBaixa = useCallback(
+    (id: string, instId: string) => {
+      if (!currentUserId) return
+      const item = itemsRef.current.find((x) => x.processo.id === id)
+      const inst = item?.installments.find((i) => i.id === instId)
+      if (!item || !inst) return
+      gravarParcela(id, instId, { is_received: false, received_date: null, received_amount: null })
+      apply(id, (p) => ({
+        log: log(p, `desfez a baixa da parcela ${inst.installment_number}/${item.installments.length}`),
+      }))
+      onToast('Baixa desfeita')
+    },
+    [apply, currentUserId, gravarParcela, onToast],
+  )
+
+  // Conclui o processo: baixa nas parcelas em aberto (opcional), marca "Recebimento
+  // conferido" e move para "Recebido / Baixado".
+  const marcarRecebido = useCallback(
+    (id: string, data: string, baixarParcelas: boolean) => {
+      if (!currentUserId) return
+      const item = itemsRef.current.find((x) => x.processo.id === id)
+      if (!item || item.processo.status === 'recebido') return
+      const abertas = baixarParcelas ? item.installments.filter((i) => !i.is_received) : []
+      for (const inst of abertas) {
+        gravarParcela(id, inst.id, {
+          is_received: true,
+          received_date: data,
+          received_amount: Number(inst.amount),
+        })
+      }
+      apply(id, (p) => {
+        const from = ABAS[p.status].label
+        const campos = { ...p.campos }
+        if (!campos['ac_receb']?.by) campos['ac_receb'] = { by: currentUserId, at: nowISO() }
+        const extra = abertas.length
+          ? ` — baixa em ${abertas.length} ${abertas.length === 1 ? 'parcela' : 'parcelas'} (${brl(abertas.reduce((s, i) => s + Number(i.amount), 0))})`
+          : ''
+        return {
+          campos,
+          status: 'recebido' as ProcessoStatus,
+          log: log(p, `marcou como recebido em ${fmtDay(data)} e concluiu o processo (de "${from}")${extra}`),
+        }
+      })
+      onToast('Processo marcado como recebido')
+    },
+    [apply, currentUserId, gravarParcela, onToast],
+  )
+
   return useMemo(
     () => ({
       items,
       loading,
       error,
       reload,
+      darBaixa,
+      desfazerBaixa,
+      marcarRecebido,
       toggleBool,
       setVal,
       setAvaria,
@@ -243,6 +340,9 @@ export function useBoard(
       loading,
       error,
       reload,
+      darBaixa,
+      desfazerBaixa,
+      marcarRecebido,
       toggleBool,
       setVal,
       setAvaria,

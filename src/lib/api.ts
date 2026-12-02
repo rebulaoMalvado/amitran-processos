@@ -94,6 +94,15 @@ export async function loadBoard(): Promise<BoardItem[]> {
     }))
 }
 
+// Baixa de parcela (tabela do CRM `deal_installments`): recebida/não, data e valor.
+export async function saveInstallment(
+  id: string,
+  patch: Pick<Installment, 'is_received' | 'received_date' | 'received_amount'>,
+): Promise<void> {
+  const { error } = await supabase.from('deal_installments').update(patch).eq('id', id)
+  if (error) throw error
+}
+
 // Persiste os campos jsonb + status de um processo.
 export async function saveProcesso(
   id: string,
