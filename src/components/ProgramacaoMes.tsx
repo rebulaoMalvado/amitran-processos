@@ -6,9 +6,9 @@ import { Icon } from './Icon'
 
 const DOW = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
 
-// "KAH3812" -> "3812"; apelido curto fica como está.
-function curto(label: string): string {
-  if (/^[A-Za-z]{3}\d[A-Za-z0-9]\d{2}$/.test(label)) return label.slice(-4)
+// Placa -> as 3 letras ("KAH3812" -> "KAH", "GKM0C87" -> "GKM"); apelido curto fica como está.
+export function curto(label: string): string {
+  if (/^[A-Za-z]{3}\d[A-Za-z0-9]\d{2}$/.test(label)) return label.slice(0, 3).toUpperCase()
   return label.length > 7 ? label.slice(0, 7) : label
 }
 
